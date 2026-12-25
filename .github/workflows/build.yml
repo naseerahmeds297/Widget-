@@ -1,30 +1,25 @@
 name: Build APK
 on: [push, workflow_dispatch]
-
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
+        with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
+        with: { gradle-version: '8.7' }
       - name: Create project
         run: |
           J=app/src/main/java/com/naseer/appgrid
           R=app/src/main/res
           mkdir -p $J $R/layout $R/drawable $R/xml
-
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           include ':app'
           EOF
-
           cat > app/build.gradle <<'EOF'
           plugins { id 'com.android.application' version '8.5.2' }
           android {
@@ -34,182 +29,195 @@ jobs:
                   applicationId 'com.naseer.appgrid'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '2.0'
               }
           }
           EOF
 
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <queries>
-              <intent>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-              </intent>
-            </queries>
-            <application android:label="App Grid" android:theme="@android:style/Theme.DeviceDefault">
-              <activity android:name=".MainActivity" android:exported="true">
-                <intent-filter>
-                  <action android:name="android.intent.action.MAIN"/>
-                  <category android:name="android.intent.category.LAUNCHER"/>
-                </intent-filter>
-              </activity>
-              <activity android:name=".LaunchActivity" android:exported="false"
-                  android:theme="@android:style/Theme.Translucent.NoTitleBar"
-                  android:taskAffinity="" android:excludeFromRecents="true"/>
-              <service android:name=".GridService" android:exported="false"
-                  android:permission="android.permission.BIND_REMOTEVIEWS"/>
-              <receiver android:name=".GridWidget" android:exported="true">
-                <intent-filter>
-                  <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
-                </intent-filter>
-                <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
-              </receiver>
-            </application>
-          </manifest>
-          EOF
-
-          cat > $R/xml/widget_info.xml <<'EOF'
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:minWidth="250dp" android:minHeight="250dp"
-              android:targetCellWidth="4" android:targetCellHeight="4"
-              android:resizeMode="horizontal|vertical"
-              android:initialLayout="@layout/widget"
-              android:widgetCategory="home_screen"/>
-          EOF
+          # manifest and widget sizes
+          {
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+          echo '<queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>'
+          echo '<application android:label="My Widgets" android:theme="@android:style/Theme.DeviceDefault">'
+          echo '<activity android:name=".Config" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter><intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter></activity>'
+          echo '<activity android:name=".Launch" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:taskAffinity=""/>'
+          echo '<service android:name=".GridService" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS"/>'
+          for w in "Grid:Apps folder:250:250" "Clock:Clock:110:110" "Date:Calendar:110:110" "Battery:Battery:110:110" "Note:Note:180:110"; do
+            IFS=: read C L W H <<< "$w"
+            f=$(echo $C | tr A-Z a-z)
+            echo "<receiver android:name=\".$C\" android:label=\"$L\" android:exported=\"true\"><intent-filter><action android:name=\"android.appwidget.action.APPWIDGET_UPDATE\"/></intent-filter><meta-data android:name=\"android.appwidget.provider\" android:resource=\"@xml/$f\"/></receiver>"
+            echo "<appwidget-provider xmlns:android=\"http://schemas.android.com/apk/res/android\" android:minWidth=\"${W}dp\" android:minHeight=\"${H}dp\" android:resizeMode=\"horizontal|vertical\" android:updatePeriodMillis=\"1800000\" android:initialLayout=\"@layout/info\" android:configure=\"com.naseer.appgrid.Config\" android:widgetFeatures=\"reconfigurable\"/>" > $R/xml/$f.xml
+          done
+          echo '</application></manifest>'
+          } > app/src/main/AndroidManifest.xml
 
           cat > $R/drawable/bg.xml <<'EOF'
-          <shape xmlns:android="http://schemas.android.com/apk/res/android">
-            <solid android:color="#CC111318"/>
-            <corners android:radius="24dp"/>
-          </shape>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"><solid android:color="#FFFFFF"/><corners android:radius="28dp"/></shape>
           EOF
 
-          cat > $R/layout/widget.xml <<'EOF'
-          <GridView xmlns:android="http://schemas.android.com/apk/res/android"
-              android:id="@+id/grid"
-              android:layout_width="match_parent" android:layout_height="match_parent"
-              android:numColumns="4" android:padding="8dp"
-              android:verticalSpacing="8dp" android:background="@drawable/bg"/>
-          EOF
-
+          # three layouts share one rounded background
+          layout() {
+          echo '<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">'
+          echo '<ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" android:src="@drawable/bg"/>'
+          echo '<LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:padding="12dp">'
+          echo "$1"
+          echo '</LinearLayout></FrameLayout>'
+          }
+          A='android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center"'
+          layout "<TextClock android:id=\"@+id/small\" $A android:textSize=\"14sp\"/><TextClock android:id=\"@+id/big\" $A android:textSize=\"36sp\" android:fontFamily=\"sans-serif-light\"/>" > $R/layout/clock.xml
+          layout "<TextView android:id=\"@+id/small\" $A android:textSize=\"14sp\"/><TextView android:id=\"@+id/big\" $A android:textSize=\"28sp\"/>" > $R/layout/info.xml
+          layout "<TextView android:id=\"@+id/small\" $A android:textSize=\"14sp\" android:paddingBottom=\"8dp\"/><GridView android:id=\"@+id/grid\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\" android:numColumns=\"4\" android:verticalSpacing=\"10dp\"/>" > $R/layout/grid.xml
           cat > $R/layout/cell.xml <<'EOF'
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:id="@+id/cell"
-              android:layout_width="match_parent" android:layout_height="wrap_content"
-              android:orientation="vertical" android:gravity="center">
-            <ImageView android:id="@+id/icon"
-                android:layout_width="44dp" android:layout_height="44dp"/>
-            <TextView android:id="@+id/name"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:gravity="center" android:singleLine="true" android:ellipsize="end"
-                android:textColor="#FFFFFF" android:textSize="11sp"/>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/cell" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageView android:id="@+id/icon" android:layout_width="46dp" android:layout_height="46dp"/>
+            <TextView android:id="@+id/name" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:singleLine="true" android:textSize="11sp"/>
           </LinearLayout>
           EOF
 
-          cat > $J/Apps.java <<'EOF'
+          cat > $J/Store.java <<'EOF'
           package com.naseer.appgrid;
           import android.content.*;
           import android.content.pm.*;
           import java.util.*;
-
-          class Apps {
-              static List<ResolveInfo> all(Context c) {
+          class Store {
+              static final String[] THEMES = {"Light", "Dark", "Blue", "Pink"};
+              static final int[] BG = {0xFFFFFFFF, 0xFF1C1C1E, 0xFF0A84FF, 0xFFFF375F};
+              static SharedPreferences p(Context c) { return c.getSharedPreferences("p", 0); }
+              static int fg(Context c, int id) { return p(c).getInt("theme" + id, 0) == 0 ? 0xFF111111 : 0xFFFFFFFF; }
+              static List<ResolveInfo> apps(Context c) {
                   PackageManager pm = c.getPackageManager();
-                  Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-                  List<ResolveInfo> list = pm.queryIntentActivities(i, 0);
-                  list.removeIf(r -> r.activityInfo.packageName.equals(c.getPackageName()));
-                  list.sort(Comparator.comparing(r -> r.loadLabel(pm).toString().toLowerCase()));
-                  return list;
-              }
-              static Set<String> chosen(Context c) {
-                  return c.getSharedPreferences("p", 0).getStringSet("apps", new HashSet<>());
+                  List<ResolveInfo> l = pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+                  l.removeIf(r -> r.activityInfo.packageName.equals(c.getPackageName()));
+                  l.sort(Comparator.comparing(r -> r.loadLabel(pm).toString().toLowerCase()));
+                  return l;
               }
           }
           EOF
 
-          cat > $J/MainActivity.java <<'EOF'
-          package com.naseer.appgrid;
-          import android.app.Activity;
-          import android.appwidget.AppWidgetManager;
-          import android.content.*;
-          import android.content.pm.ResolveInfo;
-          import android.os.Bundle;
-          import android.widget.*;
-          import java.util.*;
-
-          public class MainActivity extends Activity {
-              @Override protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setFitsSystemWindows(true);
-                  Button save = new Button(this);
-                  save.setText("Save (no ticks = show all apps)");
-                  ListView list = new ListView(this);
-                  list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
-                  List<ResolveInfo> apps = Apps.all(this);
-                  List<String> names = new ArrayList<>();
-                  for (ResolveInfo r : apps) names.add(r.loadLabel(getPackageManager()).toString());
-                  list.setAdapter(new ArrayAdapter<>(this,
-                      android.R.layout.simple_list_item_multiple_choice, names));
-                  Set<String> old = Apps.chosen(this);
-                  for (int i = 0; i < apps.size(); i++)
-                      list.setItemChecked(i, old.contains(apps.get(i).activityInfo.packageName));
-                  save.setOnClickListener(v -> {
-                      Set<String> picked = new HashSet<>();
-                      for (int i = 0; i < apps.size(); i++)
-                          if (list.isItemChecked(i)) picked.add(apps.get(i).activityInfo.packageName);
-                      getSharedPreferences("p", 0).edit().putStringSet("apps", picked).apply();
-                      AppWidgetManager m = AppWidgetManager.getInstance(this);
-                      int[] ids = m.getAppWidgetIds(new ComponentName(this, GridWidget.class));
-                      m.notifyAppWidgetViewDataChanged(ids, R.id.grid);
-                      Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
-                  });
-                  root.addView(save);
-                  root.addView(list);
-                  setContentView(root);
-              }
-          }
-          EOF
-
-          cat > $J/GridWidget.java <<'EOF'
+          cat > $J/Base.java <<'EOF'
           package com.naseer.appgrid;
           import android.app.PendingIntent;
           import android.appwidget.*;
           import android.content.*;
           import android.net.Uri;
+          import android.os.BatteryManager;
           import android.widget.RemoteViews;
-
-          public class GridWidget extends AppWidgetProvider {
+          public class Base extends AppWidgetProvider {
               @Override public void onUpdate(Context c, AppWidgetManager m, int[] ids) {
-                  for (int id : ids) {
-                      RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget);
-                      Intent data = new Intent(c, GridService.class).setData(Uri.parse("grid:" + id));
-                      v.setRemoteAdapter(R.id.grid, data);
-                      int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-                      if (android.os.Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
-                      v.setPendingIntentTemplate(R.id.grid, PendingIntent.getActivity(
-                          c, 0, new Intent(c, LaunchActivity.class), flags));
-                      m.updateAppWidget(id, v);
+                  for (int id : ids) draw(c, m, id);
+              }
+              static void draw(Context c, AppWidgetManager m, int id) {
+                  AppWidgetProviderInfo info = m.getAppWidgetInfo(id);
+                  if (info == null) return;
+                  String type = info.provider.getClassName();
+                  boolean grid = type.endsWith(".Grid"), clock = type.endsWith(".Clock"), date = type.endsWith(".Date");
+                  RemoteViews v = new RemoteViews(c.getPackageName(), grid ? R.layout.grid : clock || date ? R.layout.clock : R.layout.info);
+                  SharedPreferences p = Store.p(c);
+                  v.setInt(R.id.bg, "setColorFilter", Store.BG[p.getInt("theme" + id, 0)]);
+                  v.setInt(R.id.bg, "setImageAlpha", p.getInt("alpha" + id, 230));
+                  v.setTextColor(R.id.small, Store.fg(c, id));
+                  if (!grid) v.setTextColor(R.id.big, Store.fg(c, id));
+                  String text = p.getString("text" + id, "");
+                  int f = PendingIntent.FLAG_UPDATE_CURRENT;
+                  PendingIntent edit = PendingIntent.getActivity(c, id, new Intent(c, Config.class)
+                      .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id), f | PendingIntent.FLAG_IMMUTABLE);
+                  v.setOnClickPendingIntent(grid ? R.id.small : R.id.root, edit);
+                  if (clock || date) {
+                      String small = clock ? "EEE, d MMM" : "EEEE", big = clock ? "h:mm" : "d MMM";
+                      for (String s : new String[]{"setFormat12Hour", "setFormat24Hour"}) {
+                          v.setCharSequence(R.id.small, s, small);
+                          v.setCharSequence(R.id.big, s, big);
+                      }
+                  } else if (grid) {
+                      v.setTextViewText(R.id.small, text.isEmpty() ? "My Apps" : text);
+                      v.setRemoteAdapter(R.id.grid, new Intent(c, GridService.class)
+                          .putExtra("id", id).setData(Uri.parse("grid:" + id)));
+                      if (android.os.Build.VERSION.SDK_INT >= 31) f |= PendingIntent.FLAG_MUTABLE;
+                      v.setPendingIntentTemplate(R.id.grid, PendingIntent.getActivity(c, 0, new Intent(c, Launch.class), f));
+                  } else if (type.endsWith(".Battery")) {
+                      BatteryManager b = c.getSystemService(BatteryManager.class);
+                      v.setTextViewText(R.id.small, text.isEmpty() ? "Battery" : text);
+                      v.setTextViewText(R.id.big, b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + "%");
+                  } else {
+                      v.setTextViewText(R.id.small, "Note");
+                      v.setTextViewText(R.id.big, text.isEmpty() ? "Tap to write" : text);
                   }
-                  m.notifyAppWidgetViewDataChanged(ids, R.id.grid);
+                  m.updateAppWidget(id, v);
+                  if (grid) m.notifyAppWidgetViewDataChanged(id, R.id.grid);
+              }
+          }
+          EOF
+          for C in Grid Clock Date Battery Note; do
+            echo "package com.naseer.appgrid; public class $C extends Base {}" > $J/$C.java
+          done
+
+          cat > $J/Config.java <<'EOF'
+          package com.naseer.appgrid;
+          import android.app.Activity;
+          import android.appwidget.*;
+          import android.content.*;
+          import android.content.pm.ResolveInfo;
+          import android.os.Bundle;
+          import android.widget.*;
+          import java.util.*;
+          public class Config extends Activity {
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  int id = getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 0);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setFitsSystemWindows(true);
+                  root.setPadding(32, 32, 32, 32);
+                  setContentView(root);
+                  TextView help = new TextView(this);
+                  root.addView(help);
+                  if (id == 0) { help.setText("Long-press your home screen, tap Widgets, then My Widgets."); return; }
+                  AppWidgetManager m = AppWidgetManager.getInstance(this);
+                  boolean grid = m.getAppWidgetInfo(id).provider.getClassName().endsWith(".Grid");
+                  SharedPreferences p = Store.p(this);
+                  help.setText("Colour, transparency and title / note text");
+                  Spinner theme = new Spinner(this);
+                  theme.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, Store.THEMES));
+                  theme.setSelection(p.getInt("theme" + id, 0));
+                  SeekBar alpha = new SeekBar(this);
+                  alpha.setMax(255);
+                  alpha.setProgress(p.getInt("alpha" + id, 230));
+                  EditText text = new EditText(this);
+                  text.setHint("Title or note");
+                  text.setText(p.getString("text" + id, ""));
+                  Button save = new Button(this);
+                  save.setText("Save");
+                  root.addView(theme); root.addView(alpha); root.addView(text); root.addView(save);
+                  ListView list = new ListView(this);
+                  List<ResolveInfo> apps = grid ? Store.apps(this) : new ArrayList<>();
+                  List<String> names = new ArrayList<>();
+                  for (ResolveInfo r : apps) names.add(r.loadLabel(getPackageManager()).toString());
+                  list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
+                  list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_multiple_choice, names));
+                  Set<String> old = p.getStringSet("apps" + id, new HashSet<>());
+                  for (int i = 0; i < apps.size(); i++) list.setItemChecked(i, old.contains(apps.get(i).activityInfo.packageName));
+                  root.addView(list);
+                  save.setOnClickListener(x -> {
+                      Set<String> picked = new HashSet<>();
+                      for (int i = 0; i < apps.size(); i++) if (list.isItemChecked(i)) picked.add(apps.get(i).activityInfo.packageName);
+                      p.edit().putInt("theme" + id, theme.getSelectedItemPosition()).putInt("alpha" + id, alpha.getProgress())
+                          .putString("text" + id, text.getText().toString()).putStringSet("apps" + id, picked).apply();
+                      Base.draw(this, m, id);
+                      setResult(RESULT_OK, new Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id));
+                      finish();
+                  });
               }
           }
           EOF
 
-          cat > $J/LaunchActivity.java <<'EOF'
+          cat > $J/Launch.java <<'EOF'
           package com.naseer.appgrid;
-          import android.app.Activity;
-          import android.content.Intent;
-          import android.os.Bundle;
-
-          public class LaunchActivity extends Activity {
-              @Override protected void onCreate(Bundle b) {
+          public class Launch extends android.app.Activity {
+              @Override protected void onCreate(android.os.Bundle b) {
                   super.onCreate(b);
                   String pkg = getIntent().getStringExtra("pkg");
-                  Intent i = pkg == null ? null : getPackageManager().getLaunchIntentForPackage(pkg);
+                  android.content.Intent i = pkg == null ? null : getPackageManager().getLaunchIntentForPackage(pkg);
                   if (i != null) startActivity(i);
                   finish();
               }
@@ -224,32 +232,35 @@ jobs:
           import android.graphics.drawable.Drawable;
           import android.widget.*;
           import java.util.*;
-
           public class GridService extends RemoteViewsService {
-              @Override public RemoteViewsFactory onGetViewFactory(Intent intent) {
+              @Override public RemoteViewsFactory onGetViewFactory(Intent in) {
                   Context c = getApplicationContext();
+                  int id = in.getIntExtra("id", 0);
                   return new RemoteViewsFactory() {
                       List<ResolveInfo> apps = new ArrayList<>();
                       public void onCreate() {}
                       public void onDataSetChanged() {
-                          List<ResolveInfo> all = Apps.all(c);
-                          Set<String> picked = Apps.chosen(c);
-                          if (!picked.isEmpty())
-                              all.removeIf(r -> !picked.contains(r.activityInfo.packageName));
+                          List<ResolveInfo> all = Store.apps(c);
+                          Set<String> picked = Store.p(c).getStringSet("apps" + id, new HashSet<>());
+                          if (!picked.isEmpty()) all.removeIf(r -> !picked.contains(r.activityInfo.packageName));
                           apps = all;
                       }
-                      public RemoteViews getViewAt(int pos) {
-                          if (pos >= apps.size()) return null;
-                          ResolveInfo r = apps.get(pos);
+                      public RemoteViews getViewAt(int n) {
+                          if (n >= apps.size()) return null;
+                          ResolveInfo r = apps.get(n);
                           RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.cell);
                           Drawable d = r.loadIcon(c.getPackageManager());
                           Bitmap bm = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+                          Canvas canvas = new Canvas(bm);
+                          Path round = new Path();
+                          round.addRoundRect(0, 0, 96, 96, 22, 22, Path.Direction.CW);
+                          canvas.clipPath(round);
                           d.setBounds(0, 0, 96, 96);
-                          d.draw(new Canvas(bm));
+                          d.draw(canvas);
                           v.setImageViewBitmap(R.id.icon, bm);
                           v.setTextViewText(R.id.name, r.loadLabel(c.getPackageManager()));
-                          v.setOnClickFillInIntent(R.id.cell,
-                              new Intent().putExtra("pkg", r.activityInfo.packageName));
+                          v.setTextColor(R.id.name, Store.fg(c, id));
+                          v.setOnClickFillInIntent(R.id.cell, new Intent().putExtra("pkg", r.activityInfo.packageName));
                           return v;
                       }
                       public int getCount() { return apps.size(); }
@@ -263,10 +274,12 @@ jobs:
           }
           EOF
 
-      - name: Build
-        run: gradle assembleDebug
+      - run: gradle assembleDebug
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-grid-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MyWidgets.apk
+          gh release create "v${{ github.run_number }}-${{ github.run_attempt }}" MyWidgets.apk --repo "$GITHUB_REPOSITORY" --title "My Widgets ${{ github.run_number }}" --notes "APK build"
+w
