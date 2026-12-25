@@ -282,4 +282,3 @@ jobs:
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk MyWidgets.apk
           gh release create "v${{ github.run_number }}-${{ github.run_attempt }}" MyWidgets.apk --repo "$GITHUB_REPOSITORY" --title "My Widgets ${{ github.run_number }}" --notes "APK build"
-w
