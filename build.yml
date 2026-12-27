@@ -1,0 +1,608 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Create project
+        run: |
+          J=app/src/main/java/com/naseer/appgrid
+          R=app/src/main/res
+          mkdir -p $J $R/layout $R/drawable $R/xml
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.naseer.appgrid'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.naseer.appgrid'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 5
+                  versionName '5.0'
+              }
+          }
+          EOF
+
+          # manifest and widget sizes
+          {
+          echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+          echo '<queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>'
+          echo '<application android:label="My Widgets" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault">'
+          echo '<activity android:name=".Home" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>'
+          echo '<activity android:name=".Config" android:exported="true"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter></activity>'
+          echo '<activity android:name=".Launch" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:taskAffinity=""/>'
+          echo '<service android:name=".GridService" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS"/>'
+          for w in "Grid:Apps folder:250:250" "Clock:Clock:110:110" "Date:Calendar:110:110" "Battery:Battery:110:110" "Note:Note:180:110" "Countdown:Countdown:110:110" "Year:Year progress:180:110" "Storage:Storage:110:110" "Quote:Daily quote:180:110" "Water:Water tracker:110:110" "Todo:To-do list:180:180"; do
+            IFS=: read C L W H <<< "$w"
+            f=$(echo $C | tr A-Z a-z)
+            echo "<receiver android:name=\".$C\" android:label=\"$L\" android:exported=\"true\"><intent-filter><action android:name=\"android.appwidget.action.APPWIDGET_UPDATE\"/></intent-filter><meta-data android:name=\"android.appwidget.provider\" android:resource=\"@xml/$f\"/></receiver>"
+            echo "<appwidget-provider xmlns:android=\"http://schemas.android.com/apk/res/android\" android:minWidth=\"${W}dp\" android:minHeight=\"${H}dp\" android:resizeMode=\"horizontal|vertical\" android:updatePeriodMillis=\"1800000\" android:initialLayout=\"@layout/info\" android:configure=\"com.naseer.appgrid.Config\" android:widgetFeatures=\"reconfigurable\"/>" > $R/xml/$f.xml
+          done
+          echo '</application></manifest>'
+          } > app/src/main/AndroidManifest.xml
+
+          cat > $R/drawable/bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"><solid android:color="#FFFFFF"/><corners android:radius="28dp"/></shape>
+          EOF
+
+          # three layouts share one rounded background
+          layout() {
+          echo '<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">'
+          echo '<ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" />'
+          echo '<LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:padding="12dp">'
+          echo "$1"
+          echo '</LinearLayout><ImageView android:id="@+id/front" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY"/></FrameLayout>'
+          }
+          A='android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center"'
+          layout "<TextClock android:id=\"@+id/small\" $A android:textSize=\"14sp\"/><TextClock android:id=\"@+id/big\" $A android:textSize=\"36sp\" android:fontFamily=\"sans-serif-light\"/>" > $R/layout/clock.xml
+          layout "<TextView android:id=\"@+id/small\" $A android:textSize=\"14sp\"/><TextView android:id=\"@+id/big\" $A android:textSize=\"28sp\"/>" > $R/layout/info.xml
+          layout "<TextView android:id=\"@+id/small\" $A android:textSize=\"14sp\" android:paddingBottom=\"8dp\"/><GridView android:id=\"@+id/grid\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\" android:numColumns=\"4\" android:verticalSpacing=\"10dp\"/>" > $R/layout/grid.xml
+          cat > $R/layout/cell.xml <<'EOF'
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/cell" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageView android:id="@+id/icon" android:layout_width="46dp" android:layout_height="46dp"/>
+            <TextView android:id="@+id/name" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:singleLine="true" android:textSize="11sp"/>
+          </LinearLayout>
+          EOF
+
+          cat > $J/Store.java <<'EOF'
+          package com.naseer.appgrid;
+          import android.content.*;
+          import android.content.pm.*;
+          import java.util.*;
+          class Store {
+              static final String[] THEMES = {"Glass", "Light", "Dark", "Blue", "Pink", "Green", "Purple", "Orange", "Sage", "Beige", "Muted blue", "Dusty rose"};
+              static final int[] BG = {0xFFFFFFFF, 0xFFFFFFFF, 0xFF1C1C1E, 0xFF0A84FF, 0xFFFF375F, 0xFF30D158, 0xFFBF5AF2, 0xFFFF9F0A, 0xFFB8C5B4, 0xFFD9C9B7, 0xFFA9BBD0, 0xFFD6B5B5};
+              static final String[] FONTS = {"sans-serif", "sans-serif-light", "sans-serif-thin", "sans-serif-medium", "sans-serif-black", "sans-serif-condensed", "serif", "monospace", "casual", "cursive"};
+              static final String[] FONT_NAMES = {"Classic", "Light", "Thin", "Medium", "Heavy", "Condensed", "Serif", "Mono", "Casual", "Cursive"};
+              static final String[] COLOR_NAMES = {"Auto", "White", "Charcoal", "Off-white", "Yellow", "Red", "Cyan", "Green", "Pink", "Sage", "Beige", "Blue"};
+              static final int[] COLORS = {0, 0xFFFFFFFF, 0xFF17191D, 0xFFF5F5F2, 0xFFFFD60A, 0xFFFF453A, 0xFF64D2FF, 0xFF30D158, 0xFFFF6482, 0xFFB8C5B4, 0xFFD9C9B7, 0xFF0A84FF};
+              static CharSequence font(Context c, int key, CharSequence t) {
+                  android.text.SpannableString out = new android.text.SpannableString(t);
+                  out.setSpan(new android.text.style.TypefaceSpan(FONTS[p(c).getInt("font" + key, 0)]), 0, out.length(), 33);
+                  return out;
+              }
+              static SharedPreferences p(Context c) { return c.getSharedPreferences("p", 0); }
+              static int fg(Context c, int id) { int n = p(c).getInt("color" + id, 0), t = p(c).getInt("theme" + id, 0);
+                  return n > 0 ? COLORS[n] : t == 1 || t >= 8 ? 0xFF17191D : 0xFFFFFFFF; }
+              static List<ResolveInfo> apps(Context c) {
+                  PackageManager pm = c.getPackageManager();
+                  List<ResolveInfo> l = pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+                  l.removeIf(r -> r.activityInfo.packageName.equals(c.getPackageName()));
+                  l.sort(Comparator.comparing(r -> r.loadLabel(pm).toString().toLowerCase()));
+                  return l;
+              }
+          }
+          EOF
+
+          cat > $J/Base.java <<'EOF'
+          package com.naseer.appgrid;
+          import android.app.PendingIntent;
+          import android.appwidget.*;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.BatteryManager;
+          import android.widget.RemoteViews;
+          public class Base extends AppWidgetProvider {
+              @Override public void onAppWidgetOptionsChanged(Context c, AppWidgetManager m, int id, android.os.Bundle o) {
+                  draw(c, m, id);
+              }
+              @Override public void onUpdate(Context c, AppWidgetManager m, int[] ids) {
+                  for (int id : ids) draw(c, m, id);
+              }
+              static void draw(Context c, AppWidgetManager m, int id) {
+                  if (m.getAppWidgetInfo(id) == null) return;
+                  m.updateAppWidget(id, build(c, m, id, id));
+                  m.notifyAppWidgetViewDataChanged(id, R.id.grid);
+              }
+              static RemoteViews build(Context c, AppWidgetManager m, int id, int key) {
+                  AppWidgetProviderInfo info = m.getAppWidgetInfo(id);
+                                    String type = info.provider.getClassName();
+                  boolean grid = type.endsWith(".Grid"), clock = type.endsWith(".Clock"), date = type.endsWith(".Date");
+                  RemoteViews v = new RemoteViews(c.getPackageName(), grid ? R.layout.grid : clock || date ? R.layout.clock : R.layout.info);
+                  SharedPreferences p = Store.p(c);
+                  Glass.apply(c, m, id, key, v);
+                      v.setTextColor(R.id.small, Store.fg(c, key));
+                  if (!grid) {
+                      v.setTextColor(R.id.big, Store.fg(c, key));
+                      v.setTextViewTextSize(R.id.big, 2, p.getInt("size" + key, 30));
+                  }
+                  String text = p.getString("text" + key, "");
+                  int f = PendingIntent.FLAG_UPDATE_CURRENT;
+                  PendingIntent edit = PendingIntent.getActivity(c, id, new Intent(c, Config.class)
+                      .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id), f | PendingIntent.FLAG_IMMUTABLE);
+                  v.setOnClickPendingIntent(grid ? R.id.small : R.id.root, edit);
+                  if (clock || date) {
+                      String small = clock ? "EEE, d MMM" : "EEEE", big = clock ? "h:mm" : "d MMM";
+                      for (String s : new String[]{"setFormat12Hour", "setFormat24Hour"}) {
+                          v.setCharSequence(R.id.small, s, Store.font(c, key, small));
+                          v.setCharSequence(R.id.big, s, Store.font(c, key, big));
+                      }
+                  } else if (grid) {
+                      v.setTextViewText(R.id.small, Store.font(c, key, text.isEmpty() ? "My Apps" : text));
+                      v.setRemoteAdapter(R.id.grid, new Intent(c, GridService.class)
+                          .putExtra("id", id).setData(Uri.parse("grid:" + id)));
+                      if (android.os.Build.VERSION.SDK_INT >= 31) f |= PendingIntent.FLAG_MUTABLE;
+                      v.setPendingIntentTemplate(R.id.grid, PendingIntent.getActivity(c, 0, new Intent(c, Launch.class), f));
+                  v.setInt(R.id.grid, "setNumColumns", p.getInt("cols" + key, 4));
+                  } else if (type.endsWith(".Countdown")) {
+                      String small = "Countdown", big = "Set date";
+                      try {
+                          java.time.LocalDate d = java.time.LocalDate.parse(text.substring(0, 10));
+                          big = java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(), d) + " days";
+                          if (text.length() > 11) small = text.substring(11);
+                      } catch (Exception e) {}
+                      v.setTextViewText(R.id.small, Store.font(c, key, small));
+                      v.setTextViewText(R.id.big, Store.font(c, key, big));
+                  } else if (type.endsWith(".Year")) {
+                      java.time.LocalDate d = java.time.LocalDate.now();
+                      v.setTextViewText(R.id.small, Store.font(c, key, d.getYear() + " is done"));
+                      v.setTextViewText(R.id.big, Store.font(c, key, d.getDayOfYear() * 100 / d.lengthOfYear() + "%"));
+                  } else if (type.endsWith(".Storage")) {
+                      v.setTextViewText(R.id.small, Store.font(c, key, "Free storage"));
+                      v.setTextViewText(R.id.big, Store.font(c, key, c.getFilesDir().getUsableSpace() / 1000000000 + " GB"));
+                  } else if (type.endsWith(".Quote")) {
+                      String[] q = {"Start small. Start today.", "Done is better than perfect.", "One page a day makes a book.",
+                          "Practice beats talent that rests.", "Show up, even on slow days.", "Fix one thing at a time.", "Your pace is still progress."};
+                      v.setTextViewText(R.id.small, Store.font(c, key, "Today"));
+                      v.setTextViewText(R.id.big, Store.font(c, key, q[java.time.LocalDate.now().getDayOfYear() % q.length]));
+                      v.setTextViewTextSize(R.id.big, 2, 18);
+                  } else if (type.endsWith(".Water")) {
+                      v.setTextViewText(R.id.small, Store.font(c, key, "Water (tap number)"));
+                      v.setTextViewText(R.id.big, Store.font(c, key, p.getInt("water" + java.time.LocalDate.now() + id, 0) + " glasses"));
+                      v.setOnClickPendingIntent(R.id.big, PendingIntent.getBroadcast(c, id, new Intent(c, Water.class)
+                          .setAction("add").putExtra("id", id), f | PendingIntent.FLAG_IMMUTABLE));
+                  } else if (type.endsWith(".Todo")) {
+                      v.setTextViewText(R.id.small, Store.font(c, key, "To-do"));
+                      v.setTextViewText(R.id.big, Store.font(c, key, text.isEmpty() ? "Tap to add tasks" : "\u25CB " + text.replace("\n", "\n\u25CB ")));
+                      v.setTextViewTextSize(R.id.big, 2, 16);
+                  } else if (type.endsWith(".Battery")) {
+                      BatteryManager b = c.getSystemService(BatteryManager.class);
+                      v.setTextViewText(R.id.small, Store.font(c, key, text.isEmpty() ? "Battery" : text));
+                      v.setTextViewText(R.id.big, Store.font(c, key, b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + "%"));
+                  } else {
+                      v.setTextViewText(R.id.small, Store.font(c, key, "Note"));
+                      v.setTextViewText(R.id.big, Store.font(c, key, text.isEmpty() ? "Tap to write" : text));
+                  }
+                  return v;
+              }
+          }
+          EOF
+          for C in Grid Clock Date Battery Note Countdown Year Storage Quote Todo; do
+            echo "package com.naseer.appgrid; public class $C extends Base {}" > $J/$C.java
+          done
+
+          cat > $J/Config.java <<'EOF'
+          package com.naseer.appgrid;
+          import android.app.*;
+          import android.appwidget.AppWidgetManager;
+          import android.content.*;
+          import android.content.pm.ResolveInfo;
+          import android.os.Bundle;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+          public class Config extends Activity {
+              LinearLayout root;
+              Runnable refresh = () -> {};
+              int dp(int n) { return (int) (n * getResources().getDisplayMetrics().density); }
+              void title(String s) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(13);
+                  t.setPadding(0, dp(18), 0, dp(4));
+                  root.addView(t);
+              }
+              Spinner list(String label, String[] items, int value) {
+                  title(label);
+                  Spinner s = new Spinner(this);
+                  s.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, items));
+                  s.setSelection(value);
+                  s.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                      public void onItemSelected(AdapterView<?> a, View v, int n, long i) { refresh.run(); }
+                      public void onNothingSelected(AdapterView<?> a) {}
+                  });
+                  root.addView(s);
+                  return s;
+              }
+              SeekBar slider(String label, int max, int value) {
+                  title(label);
+                  SeekBar s = new SeekBar(this);
+                  s.setMax(max);
+                  s.setProgress(value);
+                  s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar b, int n, boolean user) {}
+                      public void onStartTrackingTouch(SeekBar b) {}
+                      public void onStopTrackingTouch(SeekBar b) { refresh.run(); }
+                  });
+                  root.addView(s);
+                  return s;
+              }
+              void button(String label, Runnable r) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setOnClickListener(x -> r.run());
+                  root.addView(b);
+              }
+              void pick(int code) {
+                  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), code);
+              }
+              @Override protected void onActivityResult(int code, int result, Intent data) {
+                  if (result != RESULT_OK || data == null) return;
+                  try (java.io.InputStream in = getContentResolver().openInputStream(data.getData())) {
+                      java.nio.file.Files.copy(in, new java.io.File(getFilesDir(), code == 1 ? "wall" : "cut").toPath(),
+                          java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                      refresh.run();
+                  } catch (Exception e) {
+                      Toast.makeText(this, "Could not read image", Toast.LENGTH_SHORT).show();
+                  }
+              }
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  int id = getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 0);
+                  LinearLayout page = new LinearLayout(this);
+                  page.setOrientation(LinearLayout.VERTICAL);
+                  page.setFitsSystemWindows(true);
+                  setContentView(page);
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(16), 0, dp(16), dp(24));
+                  if (id == 0) {
+                      title("Long-press your home screen, tap Widgets, then My Widgets.");
+                      page.addView(root);
+                      return;
+                  }
+                  AppWidgetManager m = AppWidgetManager.getInstance(this);
+                  boolean grid = m.getAppWidgetInfo(id).provider.getClassName().endsWith(".Grid");
+                  SharedPreferences p = Store.p(this);
+                  FrameLayout preview = new FrameLayout(this);
+                  preview.setBackgroundColor(0xFF3A4A6A);
+                  page.addView(preview, new LinearLayout.LayoutParams(-1, dp(240)));
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(root);
+                  page.addView(scroll);
+                  Spinner theme = list("Style", Store.THEMES, p.getInt("theme" + id, 0));
+                  Spinner font = list("Font", Store.FONT_NAMES, p.getInt("font" + id, 0));
+                  Spinner color = list("Text colour", Store.COLOR_NAMES, p.getInt("color" + id, 0));
+                  title("Title / note (Countdown: 2027-01-01 Exam)");
+                  EditText text = new EditText(this);
+                  text.setText(p.getString("text" + id, ""));
+                  root.addView(text);
+                  SeekBar alpha = slider("Tint strength", 255, p.getInt("alpha" + id, 90));
+                  SeekBar radius = slider("Corner roundness", 60, p.getInt("radius" + id, 28));
+                  SeekBar size = slider("Text size", 60, p.getInt("size" + id, 30));
+                  SeekBar cols = slider("Folder columns (3 to 6)", 3, p.getInt("cols" + id, 4) - 3);
+                  SeekBar x = slider("Wallpaper position: left to right", 100, p.getInt("x" + id, 50));
+                  SeekBar y = slider("Wallpaper position: top to bottom", 100, p.getInt("y" + id, 30));
+                  button("Pick wallpaper", () -> pick(1));
+                  button("Pick cutout PNG", () -> pick(2));
+                  Switch depth = new Switch(this);
+                  depth.setText("Depth effect");
+                  depth.setChecked(p.getBoolean("depth" + id, false));
+                  root.addView(depth);
+                  Set<String> picked = new HashSet<>(p.getStringSet("apps" + id, new HashSet<>()));
+                  java.util.function.IntConsumer store = key -> p.edit()
+                      .putInt("theme" + key, theme.getSelectedItemPosition()).putInt("font" + key, font.getSelectedItemPosition())
+                      .putInt("color" + key, color.getSelectedItemPosition()).putString("text" + key, text.getText().toString())
+                      .putInt("alpha" + key, alpha.getProgress()).putInt("radius" + key, radius.getProgress())
+                      .putInt("size" + key, Math.max(12, size.getProgress())).putInt("cols" + key, cols.getProgress() + 3)
+                      .putInt("x" + key, x.getProgress()).putInt("y" + key, y.getProgress())
+                      .putBoolean("depth" + key, depth.isChecked()).putStringSet("apps" + key, new HashSet<>(picked)).apply();
+                  refresh = () -> {
+                      store.accept(-id);
+                      Bundle o = m.getAppWidgetOptions(id);
+                      int w = dp(o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 160));
+                      int h = dp(Math.min(220, o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 160)));
+                      preview.removeAllViews();
+                      View v = Base.build(this, m, id, -id).apply(getApplicationContext(), preview);
+                      preview.addView(v, new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
+                      v.setOnClickListener(z -> {});
+                      v.findViewById(R.id.small).setOnClickListener(z -> {});
+                  if (!grid) v.findViewById(R.id.big).setOnClickListener(z -> {});
+                      if (grid) {
+                          List<ResolveInfo> apps = Store.apps(this);
+                          if (!picked.isEmpty()) apps.removeIf(r -> !picked.contains(r.activityInfo.packageName));
+                          ((GridView) v.findViewById(R.id.grid)).setAdapter(new BaseAdapter() {
+                              public int getCount() { return apps.size(); }
+                              public Object getItem(int n) { return apps.get(n); }
+                              public long getItemId(int n) { return n; }
+                              public View getView(int n, View old, ViewGroup parent) {
+                                  return GridService.cell(getApplicationContext(), apps.get(n), -id).apply(getApplicationContext(), parent);
+                              }
+                          });
+                      }
+                  };
+                  text.addTextChangedListener(new android.text.TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { refresh.run(); }
+                      public void afterTextChanged(android.text.Editable s) {}
+                  });
+                  depth.setOnCheckedChangeListener((b, on) -> refresh.run());
+                  if (grid) button("Choose apps", () -> {
+                      List<ResolveInfo> apps = Store.apps(this);
+                      CharSequence[] names = new CharSequence[apps.size()];
+                      boolean[] on = new boolean[apps.size()];
+                      for (int i = 0; i < names.length; i++) {
+                          names[i] = apps.get(i).loadLabel(getPackageManager());
+                          on[i] = picked.contains(apps.get(i).activityInfo.packageName);
+                      }
+                      new AlertDialog.Builder(this).setMultiChoiceItems(names, on, (d, i, check) -> {
+                          String pkg = apps.get(i).activityInfo.packageName;
+                          if (check) picked.add(pkg); else picked.remove(pkg);
+                      }).setPositiveButton("OK", (d, i) -> refresh.run()).show();
+                  });
+                  button("Save widget", () -> {
+                      store.accept(id);
+                      Base.draw(this, m, id);
+                      setResult(RESULT_OK, new Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id));
+                      finish();
+                  });
+                  refresh.run();
+              }
+          }
+          EOF
+
+          cat > $J/Glass.java <<'EOF'
+          package com.naseer.appgrid;
+          import android.appwidget.AppWidgetManager;
+          import android.content.*;
+          import android.graphics.*;
+          import android.os.Bundle;
+          import android.util.DisplayMetrics;
+          import android.view.View;
+          import android.widget.RemoteViews;
+          class Glass {
+              static Bitmap load(Context c, String name, int w, int h) {
+                  String path = new java.io.File(c.getFilesDir(), name).getPath();
+                  BitmapFactory.Options o = new BitmapFactory.Options();
+                  o.inJustDecodeBounds = true;
+                  BitmapFactory.decodeFile(path, o);
+                  o.inSampleSize = Math.max(1, Math.min(o.outWidth / w, o.outHeight / h));
+                  o.inJustDecodeBounds = false;
+                  Bitmap src = BitmapFactory.decodeFile(path, o);
+                  if (src == null) return null;
+                  float k = Math.max(w / (float) src.getWidth(), h / (float) src.getHeight());
+                  Matrix x = new Matrix();
+                  x.setScale(k, k);
+                  x.postTranslate((w - src.getWidth() * k) / 2, (h - src.getHeight() * k) / 2);
+                  Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                  new Canvas(out).drawBitmap(src, x, new Paint(Paint.FILTER_BITMAP_FLAG));
+                  return out;
+              }
+              static void apply(Context c, AppWidgetManager m, int id, int key, RemoteViews v) {
+                  SharedPreferences p = Store.p(c);
+                  Bundle o = m.getAppWidgetOptions(id);
+                  DisplayMetrics d = c.getResources().getDisplayMetrics();
+                  float q = 0.6f;
+                  int sw = (int) (d.widthPixels * q), sh = (int) (d.heightPixels * q);
+                  int w = Math.max(16, Math.min(sw, (int) (o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 160) * d.density * q)));
+                  int h = Math.max(16, Math.min(sh, (int) (o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 160) * d.density * q)));
+                  int left = (sw - w) * p.getInt("x" + key, 50) / 100, top = (sh - h) * p.getInt("y" + key, 30) / 100;
+                  float r = p.getInt("radius" + key, 28) * d.density * q;
+                  int t = p.getInt("theme" + key, 0);
+                  Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                  Canvas cv = new Canvas(out);
+                  Path round = new Path();
+                  round.addRoundRect(0, 0, w, h, r, r, Path.Direction.CW);
+                  cv.clipPath(round);
+                  Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+                  Bitmap wall = load(c, "wall", sw, sh);
+                  if (t == 0 && wall != null) {
+                      Bitmap small = Bitmap.createScaledBitmap(Bitmap.createBitmap(wall, left, top, w, h), Math.max(1, w / 4), Math.max(1, h / 4), true);
+                      small = Bitmap.createScaledBitmap(small, Math.max(1, w / 16), Math.max(1, h / 16), true);
+                      cv.drawBitmap(small, null, new Rect(0, 0, w, h), paint);
+                  }
+                  cv.drawColor((p.getInt("alpha" + key, 90) << 24) | (Store.BG[t] & 0xFFFFFF));
+                  paint.setShader(new LinearGradient(0, 0, w, h, 0x55FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+                  cv.drawPaint(paint);
+                  paint.setShader(null);
+                  paint.setStyle(Paint.Style.STROKE);
+                  paint.setStrokeWidth(3);
+                  paint.setColor(0x99FFFFFF);
+                  cv.drawPath(round, paint);
+                  v.setImageViewBitmap(R.id.bg, out);
+                  Bitmap cut = p.getBoolean("depth" + key, false) ? load(c, "cut", sw, sh) : null;
+                  v.setViewVisibility(R.id.front, cut == null ? View.GONE : View.VISIBLE);
+                  if (cut != null) v.setImageViewBitmap(R.id.front, Bitmap.createBitmap(cut, left, top, w, h));
+              }
+          }
+          EOF
+          cat > $R/drawable/icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+            <path android:fillColor="#17191D" android:pathData="M0,0h48v48h-48z"/>
+            <path android:fillColor="#B8C5B4" android:pathData="M10,10h12v12h-12zM26,26h12v12h-12z"/>
+            <path android:fillColor="#D9C9B7" android:pathData="M26,10h12v12h-12zM10,26h12v12h-12z"/>
+          </vector>
+          EOF
+          cat > $J/Water.java <<'EOF'
+          package com.naseer.appgrid;
+          public class Water extends Base {
+              @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                  if (!"add".equals(i.getAction())) { super.onReceive(c, i); return; }
+                  int id = i.getIntExtra("id", 0);
+                  String k = "water" + java.time.LocalDate.now() + id;
+                  Store.p(c).edit().putInt(k, Store.p(c).getInt(k, 0) + 1).apply();
+                  draw(c, android.appwidget.AppWidgetManager.getInstance(c), id);
+              }
+          }
+          EOF
+          cat > $J/Home.java <<'EOF'
+          package com.naseer.appgrid;
+          import android.app.Activity;
+          import android.appwidget.AppWidgetManager;
+          import android.content.*;
+          import android.os.Bundle;
+          import android.widget.*;
+          public class Home extends Activity {
+              static final String[][] ALL = {{"Grid","Apps folder"},{"Clock","Clock"},{"Date","Calendar"},{"Battery","Battery"},{"Note","Note"},
+                  {"Countdown","Countdown"},{"Year","Year progress"},{"Storage","Storage"},{"Quote","Daily quote"},{"Water","Water tracker"},{"Todo","To-do list"}};
+              LinearLayout rows;
+              EditText search;
+              Switch favs;
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout page = new LinearLayout(this);
+                  page.setOrientation(LinearLayout.VERTICAL);
+                  page.setFitsSystemWindows(true);
+                  page.setPadding(32, 32, 32, 32);
+                  TextView hello = new TextView(this);
+                  int hour = java.time.LocalTime.now().getHour();
+                  hello.setText((hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening") + "\n" + java.time.LocalDate.now());
+                  hello.setTextSize(24);
+                  search = new EditText(this);
+                  search.setHint("Search widgets");
+                  favs = new Switch(this);
+                  favs.setText("Favourites only");
+                  rows = new LinearLayout(this);
+                  rows.setOrientation(LinearLayout.VERTICAL);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(rows);
+                  page.addView(hello);
+                  page.addView(search);
+                  page.addView(favs);
+                  page.addView(scroll);
+                  setContentView(page);
+                  favs.setOnCheckedChangeListener((b, on) -> show());
+                  search.addTextChangedListener(new android.text.TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { show(); }
+                      public void afterTextChanged(android.text.Editable s) {}
+                  });
+                  show();
+              }
+              void show() {
+                  rows.removeAllViews();
+                  String query = search.getText().toString().toLowerCase();
+                  for (String[] w : ALL) {
+                      boolean fav = Store.p(this).getBoolean("fav" + w[0], false);
+                      if (!w[1].toLowerCase().contains(query) || (favs.isChecked() && !fav)) continue;
+                      LinearLayout row = new LinearLayout(this);
+                      TextView name = new TextView(this);
+                      name.setText(w[1]);
+                      name.setTextSize(18);
+                      Button star = new Button(this);
+                      star.setText(fav ? "\u2605" : "\u2606");
+                      star.setOnClickListener(x -> {
+                          Store.p(this).edit().putBoolean("fav" + w[0], !fav).apply();
+                          show();
+                      });
+                      Button add = new Button(this);
+                      add.setText("Add");
+                      add.setOnClickListener(x -> {
+                          AppWidgetManager m = getSystemService(AppWidgetManager.class);
+                          if (!m.isRequestPinAppWidgetSupported() || !m.requestPinAppWidget(
+                                  new ComponentName(getPackageName(), getPackageName() + "." + w[0]), null, null))
+                              Toast.makeText(this, "Add it from your home screen's Widgets menu", Toast.LENGTH_LONG).show();
+                      });
+                      row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                      row.addView(star, new LinearLayout.LayoutParams(150, -2));
+                      row.addView(add, new LinearLayout.LayoutParams(220, -2));
+                      rows.addView(row);
+                  }
+              }
+          }
+          EOF
+          cat > $J/Launch.java <<'EOF'
+          package com.naseer.appgrid;
+          public class Launch extends android.app.Activity {
+              @Override protected void onCreate(android.os.Bundle b) {
+                  super.onCreate(b);
+                  String pkg = getIntent().getStringExtra("pkg");
+                  android.content.Intent i = pkg == null ? null : getPackageManager().getLaunchIntentForPackage(pkg);
+                  if (i != null) startActivity(i);
+                  finish();
+              }
+          }
+          EOF
+
+          cat > $J/GridService.java <<'EOF'
+          package com.naseer.appgrid;
+          import android.content.*;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.*;
+          import android.graphics.drawable.Drawable;
+          import android.widget.*;
+          import java.util.*;
+          public class GridService extends RemoteViewsService {
+              static RemoteViews cell(Context c, ResolveInfo r, int id) {
+                                                    RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.cell);
+                          Drawable d = r.loadIcon(c.getPackageManager());
+                          Bitmap bm = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+                          Canvas canvas = new Canvas(bm);
+                          Path round = new Path();
+                          round.addRoundRect(0, 0, 96, 96, 22, 22, Path.Direction.CW);
+                          canvas.clipPath(round);
+                          d.setBounds(0, 0, 96, 96);
+                          d.draw(canvas);
+                          v.setImageViewBitmap(R.id.icon, bm);
+                          v.setTextViewText(R.id.name, Store.font(c, id, r.loadLabel(c.getPackageManager())));
+                          v.setTextColor(R.id.name, Store.fg(c, id));
+                          v.setOnClickFillInIntent(R.id.cell, new Intent().putExtra("pkg", r.activityInfo.packageName));
+                          return v;
+                      }
+              @Override public RemoteViewsFactory onGetViewFactory(Intent in) {
+                  Context c = getApplicationContext();
+                  int id = in.getIntExtra("id", 0);
+                  return new RemoteViewsFactory() {
+                      List<ResolveInfo> apps = new ArrayList<>();
+                      public void onCreate() {}
+                      public void onDataSetChanged() {
+                          List<ResolveInfo> all = Store.apps(c);
+                          Set<String> picked = Store.p(c).getStringSet("apps" + id, new HashSet<>());
+                          if (!picked.isEmpty()) all.removeIf(r -> !picked.contains(r.activityInfo.packageName));
+                          apps = all;
+                      }
+                      public RemoteViews getViewAt(int n) {
+                          if (n >= apps.size()) return null;
+                          return cell(c, apps.get(n), id);
+                      }
+                      public int getCount() { return apps.size(); }
+                      public RemoteViews getLoadingView() { return null; }
+                      public int getViewTypeCount() { return 1; }
+                      public long getItemId(int i) { return i; }
+                      public boolean hasStableIds() { return false; }
+                      public void onDestroy() {}
+                  };
+              }
+          }
+          EOF
+
+      - run: gradle assembleDebug
+
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MyWidgets.apk
+          gh release create "v${{ github.run_number }}-${{ github.run_attempt }}" MyWidgets.apk --repo "$GITHUB_REPOSITORY" --title "My Widgets ${{ github.run_number }}" --notes "APK build"
